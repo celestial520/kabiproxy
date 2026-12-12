@@ -241,6 +241,7 @@ go build -trimpath -ldflags="-s -w -H windowsgui" -o dist\KabiProxy.exe .
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-12 | **v5.5 极速更新链路与实时下载进度条**：① 修复检查更新与下载安装包时先尝试直连导致被阻塞或仅几十 KB/s 的问题——当系统已启用 Windows 代理（如 Clash / FLCLASH `127.0.0.1:7890`）时改为优先走系统代理并自动直连兜底，开启 HTTP/2 与 256 KB 缓冲下载；② 新增 `/_kabi/api/update/progress` 与控制面板实时进度条，直观展示已下载 MB / 总大小、进度百分比、实时下载速度及校验替换阶段 |
 | 2026-12-12 | **v5.4 独立原生 WebView2 控制面板（彻底脱离 Edge 浏览器外壳 + 进程隔离）**：① 控制面板不再调用 `msedge.exe --app`，改为由 `KabiProxy.exe --ui-child` 拉起独立进程隔离的原生 Win32 + WebView2 窗口，彻底告别 Edge「已过期 / 还原选项卡」横幅与浏览器外壳干扰，且界面崩溃或关闭绝不影响后台 115 代理取流；② 在窗口显示前即完成卡比兽图标、DWM 标题栏深浅色、`PutDefaultBackgroundColor`、Per-Monitor DPIv2（4K 清晰显示）及记忆尺寸位置（`ui_window.json`）初始化，真正零闪烁；③ WebView2 数据目录固定在 `%LocalAppData%\KabiProxy\webview2\`，桌面保持零残留单文件；若极简系统缺少 WebView2 Runtime 会自动无缝降级 |
 | 2026-12-12 | **v5.3 全面脱敏并转为公开仓库**：移除代码中默认上游域名与端口（改用占位值 `example-302.com:8443`，原用户配置仍保留在本机 `KabiProxy.ini`），清理所有文档与示例端口；公开仓库后无需配置 Token 即可直接点击「检查更新」一键下载更新 |
 | 2026-12-12 | **v5.2 兼容私人仓库手动检查更新与下载**：① 在「参数设置」新增可选的「GitHub 更新令牌」加密输入框（仅存于本机 `KabiProxy.ini` 的 `github_token`，面板和日志不回显明文）；② 私人仓库无令牌遇 `404` 时给出清晰引导，填入只读 Token 后自动走 GitHub Asset API（`Accept: application/octet-stream`）下载私有 Release 安装包并在跨域 `302` 跳转时剥离 `Authorization` 头完成无缝自更新 |

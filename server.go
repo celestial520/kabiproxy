@@ -560,13 +560,22 @@ func (a *AppController) buildUIMux() *http.ServeMux {
 		writeJSON(w, http.StatusOK, res)
 	})
 
+	mux.HandleFunc(uiPrefix+"api/update/progress", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, getUpdateProgress())
+	})
+
 	mux.HandleFunc(uiPrefix+"api/update/apply", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		var req struct {
-			DownloadURL string `json:"download_url"`
+			DownloadURL  string `json:"download_url"`
+			ExpectedSize int64  `json:"expected_size"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
@@ -574,7 +583,7 @@ func (a *AppController) buildUIMux() *http.ServeMux {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
 		defer cancel()
-		exePath, err := a.ApplyUpdate(ctx, req.DownloadURL)
+		exePath, err := a.ApplyUpdateWithSize(ctx, req.DownloadURL, req.ExpectedSize)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 			return

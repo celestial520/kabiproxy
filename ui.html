@@ -689,6 +689,48 @@
     gap: 8px;
     flex-wrap: wrap;
   }
+  .update-progress-wrap {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--log-bg);
+    border: 1px solid var(--border);
+    display: none;
+  }
+  .update-progress-wrap.show { display: block; }
+  .update-progress-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    color: var(--text-sec);
+    margin-bottom: 7px;
+  }
+  .update-progress-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--divider);
+    overflow: hidden;
+    position: relative;
+  }
+  .update-progress-bar {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--teal), #38bdf8);
+    transition: width 0.18s ease;
+  }
+  .update-progress-bar.indeterminate {
+    width: 35% !important;
+    position: relative;
+    animation: updateSweep 1.15s ease-in-out infinite;
+  }
+  @keyframes updateSweep {
+    0% { left: -35%; }
+    100% { left: 100%; }
+  }
   .update-notes {
     margin-top: 10px;
     padding: 10px 12px;
@@ -720,7 +762,7 @@
       <div>
         <div class="title-row">
           <span class="title">KabiProxy</span>
-          <span id="verTag" class="pill-tag">v5.4 · 卡比兽守护版</span>
+          <span id="verTag" class="pill-tag">v5.5 · 卡比兽守护版</span>
         </div>
         <div class="sub">115 直链单连接串行代理 · MKV 头尾 Range 缓存防 403</div>
       </div>
@@ -852,7 +894,7 @@
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           软件版本与手动更新
         </span>
-        <span id="curVerPill" class="pill-tag mono">v5.4</span>
+        <span id="curVerPill" class="pill-tag mono">v5.5</span>
       </div>
       <div class="update-row">
         <div id="updateStatus" class="update-meta">仅在您点击「检查更新」时联网检查，不会后台静默自动更新</div>
@@ -867,6 +909,15 @@
           </button>
           <button id="btnGoToken" class="btn btn-tonal" style="display:none;">填写更新令牌</button>
           <a id="linkRelease" class="btn btn-tonal" href="#" target="_blank" rel="noopener noreferrer" style="display:none; text-decoration:none;">查看 Release</a>
+        </div>
+      </div>
+      <div id="updateProgressWrap" class="update-progress-wrap">
+        <div class="update-progress-head">
+          <span id="updateProgressStage">准备下载…</span>
+          <span id="updateProgressStat" class="mono">0%</span>
+        </div>
+        <div class="update-progress-track">
+          <div id="updateProgressBar" class="update-progress-bar"></div>
         </div>
       </div>
       <div id="updateNotes" class="update-notes"></div>
@@ -1347,6 +1398,57 @@ window.addEventListener('storage', (e) => {
 })();
 
 let pendingDownloadURL = '';
+let pendingAssetSize = 0;
+let progressTimer = null;
+let progressInFlight = false;
+
+function formatMB(n) {
+  return (Number(n || 0) / 1048576).toFixed(2) + ' MB';
+}
+function formatSpeed(bps) {
+  const v = Number(bps || 0);
+  if (v >= 1048576) return (v / 1048576).toFixed(2) + ' MB/s';
+  if (v >= 1024) return Math.round(v / 1024) + ' KB/s';
+  return '';
+}
+function renderUpdateProgress(p) {
+  const wrap = $('updateProgressWrap');
+  const stageEl = $('updateProgressStage');
+  const statEl = $('updateProgressStat');
+  const bar = $('updateProgressBar');
+  if (!wrap || !p) return;
+  wrap.classList.add('show');
+  const total = Number(p.total || 0);
+  const dl = Number(p.downloaded || 0);
+  const pct = Math.min(100, Math.max(0, Number(p.percent || 0)));
+  const spd = formatSpeed(p.speed_bps);
+  if (p.stage === 'connecting' || (p.stage === 'downloading' && total <= 0)) {
+    bar.classList.add('indeterminate');
+    stageEl.textContent = p.stage === 'connecting' ? '正在连接下载节点…' : `正在下载 ${formatMB(dl)}${spd ? ' · ' + spd : ''}`;
+    statEl.textContent = p.stage === 'connecting' ? '连接中' : formatMB(dl);
+    return;
+  }
+  bar.classList.remove('indeterminate');
+  bar.style.width = pct + '%';
+  statEl.textContent = pct + '%';
+  if (p.stage === 'downloading') {
+    stageEl.textContent = `正在下载 ${formatMB(dl)} / ${formatMB(total)}${spd ? ' · ' + spd : ''}`;
+  } else if (p.stage === 'verifying') {
+    stageEl.textContent = '正在校验 PE 文件并替换原程序…';
+  } else if (p.stage === 'restarting') {
+    stageEl.textContent = `✓ 下载并校验完成（${formatMB(total)}），正在重启…`;
+  } else if (p.stage === 'error') {
+    stageEl.textContent = '更新失败';
+  }
+}
+function stopProgressPoll() {
+  if (progressTimer) {
+    clearInterval(progressTimer);
+    progressTimer = null;
+  }
+  progressInFlight = false;
+}
+
 $('btnGoToken').onclick = () => {
   switchTab('settings');
   setTimeout(() => { if ($('inGhToken')) $('inGhToken').focus(); }, 60);
@@ -1358,10 +1460,12 @@ $('btnCheckUpdate').onclick = async () => {
   const link = $('linkRelease');
   const statusEl = $('updateStatus');
   const notesEl = $('updateNotes');
+  const progWrap = $('updateProgressWrap');
   btn.disabled = true;
   applyBtn.style.display = 'none';
   goTokBtn.style.display = 'none';
   notesEl.classList.remove('show');
+  if (progWrap) progWrap.classList.remove('show');
   statusEl.textContent = '正在连接 GitHub 检查最新版本…';
   try {
     const r = await fetch('/_kabi/api/update/check', { method: 'POST' });
@@ -1380,11 +1484,13 @@ $('btnCheckUpdate').onclick = async () => {
     }
     if (!d.has_update) {
       pendingDownloadURL = '';
+      pendingAssetSize = 0;
       statusEl.textContent = `✓ 已是最新版本（当前 ${d.current_version}，线上最新 ${d.latest_version}）`;
       return;
     }
     pendingDownloadURL = d.download_url || '';
-    const sizeMB = d.asset_size ? (d.asset_size / 1048576).toFixed(2) + ' MB' : '未知大小';
+    pendingAssetSize = Number(d.asset_size || 0);
+    const sizeMB = pendingAssetSize ? formatMB(pendingAssetSize) : '未知大小';
     statusEl.textContent = `发现新版本 ${d.latest_version}（当前 ${d.current_version} · ${sizeMB}）`;
     if (pendingDownloadURL) {
       applyBtn.style.display = 'inline-flex';
@@ -1408,23 +1514,44 @@ $('btnApplyUpdate').onclick = async () => {
   const statusEl = $('updateStatus');
   applyBtn.disabled = true;
   checkBtn.disabled = true;
-  statusEl.textContent = '正在下载新版程序并校验，请稍候（完成后将自动替换并重启）…';
+  statusEl.textContent = '正在下载新版程序，请稍候…';
+  renderUpdateProgress({ active: true, stage: 'connecting', downloaded: 0, total: pendingAssetSize, percent: 0, speed_bps: 0 });
+  stopProgressPoll();
+  const pollProgress = async () => {
+    if (progressInFlight) return;
+    progressInFlight = true;
+    try {
+      const pr = await fetch('/_kabi/api/update/progress', { cache: 'no-store' });
+      const pd = await pr.json();
+      if (pd && pd.stage && pd.stage !== 'idle') {
+        renderUpdateProgress(pd);
+      }
+    } catch (e) {} finally {
+      progressInFlight = false;
+    }
+  };
+  progressTimer = setInterval(pollProgress, 200);
   try {
     const r = await fetch('/_kabi/api/update/apply', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({download_url: pendingDownloadURL})
+      body: JSON.stringify({download_url: pendingDownloadURL, expected_size: pendingAssetSize})
     });
     const d = await r.json();
+    stopProgressPoll();
     if (!d.ok) {
+      renderUpdateProgress({ active: false, stage: 'error', downloaded: 0, total: pendingAssetSize, percent: 0 });
       statusEl.textContent = '更新失败：' + (d.error || '未知错误');
       applyBtn.disabled = false;
       checkBtn.disabled = false;
       return;
     }
+    renderUpdateProgress({ active: false, stage: 'restarting', downloaded: pendingAssetSize || 1, total: pendingAssetSize || 1, percent: 100 });
     statusEl.textContent = '✓ 新版下载完成，正在切换重启 KabiProxy…';
     setTimeout(() => { try { window.close(); } catch (e) {} }, 1200);
   } catch (e) {
+    stopProgressPoll();
+    renderUpdateProgress({ active: false, stage: 'error', downloaded: 0, total: pendingAssetSize, percent: 0 });
     statusEl.textContent = '更新失败：下载中断，请重试或点击「查看 Release」手动下载';
     applyBtn.disabled = false;
     checkBtn.disabled = false;

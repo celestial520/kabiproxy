@@ -904,3 +904,57 @@ func TestWebViewUIChildArgsAndDataDir(t *testing.T) {
 		t.Fatalf("expected missing --ui-child flag to be rejected")
 	}
 }
+
+func TestUpdateProgressAndProxyResolution(t *testing.T) {
+	// 本机回环测试地址绝不能走系统代理
+	loopCands := resolveUpdaterProxyCandidates("http://127.0.0.1:18080/asset.exe")
+	if len(loopCands) != 1 || loopCands[0] != nil {
+		t.Fatalf("loopback URL should bypass proxies, got %d candidates", len(loopCands))
+	}
+
+	// 验证进度的进度追踪器统计逻辑与百分比封顶
+	tracker := &progressTracker{
+		total:     1000,
+		startedAt: time.Now().Add(-time.Second),
+	}
+	_, _ = tracker.Write(make([]byte, 500))
+	tracker.flush(time.Now())
+	p := getUpdateProgress()
+	if !p.Active || p.Stage != "downloading" || p.Downloaded != 500 || p.Total != 1000 || p.Percent <= 0 || p.Percent >= 99 || p.SpeedBps <= 0 {
+		t.Fatalf("unexpected progress mid-download: %+v", p)
+	}
+
+	// 验证 HTTP /_kabi/api/update/progress 接口输出
+	tmp := t.TempDir()
+	cfgMgr := NewConfigManager(filepath.Join(tmp, "KabiProxy.ini"))
+	cfgMgr.Load()
+	logger := NewLogger()
+	engine := NewProxyEngine(cfgMgr, logger)
+	ctrl := NewAppController(cfgMgr, logger, engine)
+	uiURL, err := ctrl.StartUI()
+	if err != nil {
+		t.Fatalf("StartUI failed: %v", err)
+	}
+	defer ctrl.StopUI()
+
+	setUpdateProgress(UpdateProgress{
+		Active:     true,
+		Stage:      "downloading",
+		Downloaded: 3 * 1024 * 1024,
+		Total:      6 * 1024 * 1024,
+		Percent:    49,
+		SpeedBps:   2 * 1024 * 1024,
+	})
+	resp, err := http.Get(uiURL + "api/update/progress")
+	if err != nil {
+		t.Fatalf("GET update/progress failed: %v", err)
+	}
+	defer resp.Body.Close()
+	var got UpdateProgress
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatalf("decode progress failed: %v", err)
+	}
+	if !got.Active || got.Stage != "downloading" || got.Percent != 49 || got.Downloaded != 3*1024*1024 {
+		t.Fatalf("unexpected progress API payload: %+v", got)
+	}
+}

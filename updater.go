@@ -5,17 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
-var appVersion = "v5.4"
+var appVersion = "v5.5"
 
 const (
 	defaultReleaseAPI = "https://api.github.com/repos/celestial520/kabiproxy/releases/latest"
@@ -23,7 +25,76 @@ const (
 	minUpdateBytes    = 1 * 1024 * 1024
 )
 
-var updateInFlight atomic.Bool
+var (
+	updateInFlight   atomic.Bool
+	updateProgressMu sync.RWMutex
+	updateProgress   = UpdateProgress{Stage: "idle"}
+)
+
+type UpdateProgress struct {
+	Active     bool    `json:"active"`
+	Stage      string  `json:"stage"`
+	Downloaded int64   `json:"downloaded"`
+	Total      int64   `json:"total"`
+	Percent    int     `json:"percent"`
+	SpeedBps   float64 `json:"speed_bps"`
+	Error      string  `json:"error,omitempty"`
+}
+
+func setUpdateProgress(p UpdateProgress) {
+	updateProgressMu.Lock()
+	updateProgress = p
+	updateProgressMu.Unlock()
+}
+
+func getUpdateProgress() UpdateProgress {
+	updateProgressMu.RLock()
+	defer updateProgressMu.RUnlock()
+	return updateProgress
+}
+
+type progressTracker struct {
+	total      int64
+	downloaded int64
+	startedAt  time.Time
+	lastEmit   time.Time
+}
+
+func (pt *progressTracker) Write(p []byte) (int, error) {
+	n := len(p)
+	pt.downloaded += int64(n)
+	now := time.Now()
+	if now.Sub(pt.lastEmit) >= 60*time.Millisecond {
+		pt.lastEmit = now
+		pt.flush(now)
+	}
+	return n, nil
+}
+
+func (pt *progressTracker) flush(now time.Time) {
+	pct := 0
+	if pt.total > 0 {
+		pct = int((pt.downloaded * 98) / pt.total)
+		if pct > 98 {
+			pct = 98
+		}
+		if pct < 0 {
+			pct = 0
+		}
+	}
+	var speed float64
+	if elapsed := now.Sub(pt.startedAt).Seconds(); elapsed > 0.05 {
+		speed = float64(pt.downloaded) / elapsed
+	}
+	setUpdateProgress(UpdateProgress{
+		Active:     true,
+		Stage:      "downloading",
+		Downloaded: pt.downloaded,
+		Total:      pt.total,
+		Percent:    pct,
+		SpeedBps:   speed,
+	})
+}
 
 type UpdateCheckResult struct {
 	OK             bool   `json:"ok"`
@@ -145,6 +216,47 @@ func parseProxyServerString(raw string) string {
 	return u.String()
 }
 
+func hasEnvProxyConfigured() bool {
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveUpdaterProxyCandidates(targetURL string) []func(*http.Request) (*url.URL, error) {
+	if isLoopbackURL(targetURL) {
+		return []func(*http.Request) (*url.URL, error){nil}
+	}
+	var out []func(*http.Request) (*url.URL, error)
+	if hasEnvProxyConfigured() {
+		out = append(out, http.ProxyFromEnvironment)
+	}
+	if sysProxy := systemProxyURL(); sysProxy != "" {
+		if pu, err := url.Parse(sysProxy); err == nil {
+			out = append(out, func(req *http.Request) (*url.URL, error) {
+				if req != nil && req.URL != nil && isLoopbackURL(req.URL.String()) {
+					return nil, nil
+				}
+				return pu, nil
+			})
+		}
+	}
+	// 直连作为兜底（当系统未开启代理或系统代理端口未监听时使用）
+	out = append(out, nil)
+	return out
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
 func doUpdaterGet(ctx context.Context, targetURL, accept, bearerToken string) (*http.Response, error) {
 	initialHost := ""
 	if u, err := url.Parse(targetURL); err == nil {
@@ -152,9 +264,16 @@ func doUpdaterGet(ctx context.Context, targetURL, accept, bearerToken string) (*
 	}
 
 	runWithProxy := func(proxyFn func(*http.Request) (*url.URL, error)) (*http.Response, error) {
+		dialer := &net.Dialer{
+			Timeout:   6 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}
 		tr := &http.Transport{
 			Proxy:                 proxyFn,
-			ResponseHeaderTimeout: 20 * time.Second,
+			DialContext:           dialer.DialContext,
+			ForceAttemptHTTP2:     true,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
 			IdleConnTimeout:       30 * time.Second,
 		}
 		client := &http.Client{
@@ -192,18 +311,18 @@ func doUpdaterGet(ctx context.Context, targetURL, accept, bearerToken string) (*
 		return resp, nil
 	}
 
-	resp, err := runWithProxy(http.ProxyFromEnvironment)
-	if err == nil {
-		return resp, nil
-	}
-	if sysProxy := systemProxyURL(); sysProxy != "" {
-		if pu, perr := url.Parse(sysProxy); perr == nil {
-			if resp2, err2 := runWithProxy(http.ProxyURL(pu)); err2 == nil {
-				return resp2, nil
-			}
+	var lastErr error
+	for _, proxyFn := range resolveUpdaterProxyCandidates(targetURL) {
+		resp, err := runWithProxy(proxyFn)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	return nil, err
+	return nil, lastErr
 }
 
 func checkLatestRelease(ctx context.Context, apiURL, bearerToken string) (UpdateCheckResult, error) {
@@ -318,6 +437,10 @@ func cleanupOldUpdateFiles(exeDir, storeDir string) {
 }
 
 func (a *AppController) ApplyUpdate(ctx context.Context, downloadURL string) (string, error) {
+	return a.ApplyUpdateWithSize(ctx, downloadURL, 0)
+}
+
+func (a *AppController) ApplyUpdateWithSize(ctx context.Context, downloadURL string, expectedSize int64) (string, error) {
 	if !isAllowedUpdateURL(downloadURL) {
 		return "", fmt.Errorf("无效的更新下载地址")
 	}
@@ -326,40 +449,80 @@ func (a *AppController) ApplyUpdate(ctx context.Context, downloadURL string) (st
 	}
 	defer updateInFlight.Store(false)
 
+	failProgress := func(err error) (string, error) {
+		cur := getUpdateProgress()
+		cur.Active = false
+		cur.Stage = "error"
+		cur.Error = err.Error()
+		setUpdateProgress(cur)
+		return "", err
+	}
+
+	setUpdateProgress(UpdateProgress{
+		Active: true,
+		Stage:  "connecting",
+		Total:  expectedSize,
+	})
+
 	exePath, err := os.Executable()
 	if err != nil || strings.TrimSpace(exePath) == "" {
-		return "", fmt.Errorf("无法定位当前程序路径")
+		return failProgress(fmt.Errorf("无法定位当前程序路径"))
 	}
 
 	tok := strings.TrimSpace(a.cfgMgr.Get().GitHubToken)
 	resp, err := doUpdaterGet(ctx, downloadURL, "application/octet-stream", tok)
 	if err != nil {
-		return "", fmt.Errorf("下载失败: %w", err)
+		return failProgress(fmt.Errorf("下载失败: %w", err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("下载失败，HTTP 状态码 %d", resp.StatusCode)
+		return failProgress(fmt.Errorf("下载失败，HTTP 状态码 %d", resp.StatusCode))
 	}
+
+	totalSize := expectedSize
+	if resp.ContentLength > 0 {
+		totalSize = resp.ContentLength
+	}
+	setUpdateProgress(UpdateProgress{
+		Active: true,
+		Stage:  "downloading",
+		Total:  totalSize,
+	})
 
 	stagedPath := filepath.Join(filepath.Dir(exePath), "."+appName+".update.tmp")
 	_ = os.Remove(stagedPath)
 	f, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		return "", fmt.Errorf("无法创建更新临时文件: %w", err)
+		return failProgress(fmt.Errorf("无法创建更新临时文件: %w", err))
 	}
-	written, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxUpdateBytes+1))
+	tracker := &progressTracker{
+		total:     totalSize,
+		startedAt: time.Now(),
+	}
+	buf := make([]byte, 256*1024)
+	written, copyErr := io.CopyBuffer(io.MultiWriter(f, tracker), io.LimitReader(resp.Body, maxUpdateBytes+1), buf)
+	tracker.flush(time.Now())
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
 		_ = os.Remove(stagedPath)
 		if copyErr != nil {
-			return "", fmt.Errorf("写入更新文件失败: %w", copyErr)
+			return failProgress(fmt.Errorf("写入更新文件失败: %w", copyErr))
 		}
-		return "", fmt.Errorf("关闭更新文件失败: %w", closeErr)
+		return failProgress(fmt.Errorf("关闭更新文件失败: %w", closeErr))
 	}
 	if written < minUpdateBytes || written > maxUpdateBytes {
 		_ = os.Remove(stagedPath)
-		return "", fmt.Errorf("下载文件大小异常（%d 字节）", written)
+		return failProgress(fmt.Errorf("下载文件大小异常（%d 字节）", written))
 	}
+
+	setUpdateProgress(UpdateProgress{
+		Active:     true,
+		Stage:      "verifying",
+		Downloaded: written,
+		Total:      written,
+		Percent:    99,
+		SpeedBps:   getUpdateProgress().SpeedBps,
+	})
 
 	hdr := make([]byte, 2)
 	if hf, err := os.Open(stagedPath); err == nil {
@@ -368,13 +531,21 @@ func (a *AppController) ApplyUpdate(ctx context.Context, downloadURL string) (st
 	}
 	if hdr[0] != 'M' || hdr[1] != 'Z' {
 		_ = os.Remove(stagedPath)
-		return "", fmt.Errorf("下载内容不是有效的 Windows 可执行文件")
+		return failProgress(fmt.Errorf("下载内容不是有效的 Windows 可执行文件"))
 	}
 
 	if _, err := swapExecutable(exePath, stagedPath, dataDir()); err != nil {
 		_ = os.Remove(stagedPath)
-		return "", err
+		return failProgress(err)
 	}
+	setUpdateProgress(UpdateProgress{
+		Active:     false,
+		Stage:      "restarting",
+		Downloaded: written,
+		Total:      written,
+		Percent:    100,
+		SpeedBps:   getUpdateProgress().SpeedBps,
+	})
 	if a.logger != nil {
 		a.logger.Logf("update applied cleanly (%d bytes), restarting %s", written, exePath)
 	}
