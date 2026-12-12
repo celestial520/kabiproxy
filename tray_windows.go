@@ -664,7 +664,7 @@ func runTrayApp(ctrl *AppController, initialTab string, afterUpdate bool) int {
 	})
 
 	initDark := isWindowsDarkTheme()
-	if snap := ctrl.cfg.Snapshot(); snap.UITheme == "dark" {
+	if snap := ctrl.cfgMgr.Snapshot(); snap.UITheme == "dark" {
 		initDark = true
 	} else if snap.UITheme == "light" {
 		initDark = false
