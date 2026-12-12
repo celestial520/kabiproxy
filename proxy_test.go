@@ -931,11 +931,11 @@ func TestUpdateProgressAndProxyResolution(t *testing.T) {
 	logger := NewLogger()
 	engine := NewProxyEngine(cfgMgr, logger)
 	ctrl := NewAppController(cfgMgr, logger, engine)
+	defer ctrl.ShutdownAll()
 	uiURL, err := ctrl.StartUI()
 	if err != nil {
 		t.Fatalf("StartUI failed: %v", err)
 	}
-	defer ctrl.StopUI()
 
 	setUpdateProgress(UpdateProgress{
 		Active:     true,
