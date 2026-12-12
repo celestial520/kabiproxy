@@ -1,0 +1,99 @@
+name: Build KabiProxy.exe
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：同时发布为 GitHub Release 的标签名（例如 v4.0）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Vet & Unit tests
+        shell: pwsh
+        run: |
+          go vet ./...
+          go test -v -race ./...
+
+      - name: Embed Windows exe icon
+        shell: pwsh
+        run: |
+          go run github.com/akavel/rsrc@v0.10.2 -ico app.ico -o rsrc_windows_amd64.syso
+
+      - name: Build KabiProxy.exe
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $ver = ""
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $ver = "${{ github.ref_name }}"
+          } elseif ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.release_tag }}" -ne "") {
+            $ver = "${{ inputs.release_tag }}"
+          }
+          $ldflags = "-s -w -H windowsgui"
+          if ($ver -ne "") {
+            $ldflags = "$ldflags -X main.appVersion=$ver"
+          }
+          go build -trimpath -ldflags="$ldflags" -o dist/KabiProxy.exe .
+          Remove-Item -Force -ErrorAction SilentlyContinue rsrc_windows_amd64.syso
+          if (-not (Test-Path "dist/KabiProxy.exe")) { throw "dist/KabiProxy.exe not found" }
+          Get-Item "dist/KabiProxy.exe" | Select-Object Name, Length, LastWriteTime
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KabiProxy-win64
+          path: dist/KabiProxy.exe
+
+      - name: Commit dist/KabiProxy.exe to main
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/KabiProxy.exe
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(dist): build KabiProxy.exe via GitHub Actions [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/KabiProxy.exe --clobber
+          else
+            gh release create "$TAG" dist/KabiProxy.exe --title "KabiProxy $TAG" --generate-notes
+          fi

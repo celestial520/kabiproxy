@@ -1,0 +1,32 @@
+# 运行时：用 dist 里的完整包，或自行下载 Python embeddable 解压为 python_embed/
+python_embed/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 运行日志（会写请求路径，不入库）
+*.log
+
+# 本地抓取的凭据与配置导出 —— 绝不要提交
+mv_*.json
+mv_token*.txt
+mv_token_only.txt
+mv_cdn_url.txt
+mv_last_*.txt
+mvjs/
+*.sqlite
+*.db
+
+# 抓包 / 调试产物
+cmslog*.txt
+proxy_*.log
+mpvseek*.log
+e3*.log
+cd2_seek.log
+etlp.zip
+
+# 系统杂项
+Thumbs.db
+desktop.ini
+.DS_Store
