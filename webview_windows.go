@@ -218,7 +218,7 @@ func webviewWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			}
 			return 0
 		case wmGetMinMaxInfo:
-			lpmmi := (*minMaxInfo)(unsafe.Pointer(lParam))
+			lpmmi := *(**minMaxInfo)(unsafe.Pointer(&lParam))
 			lpmmi.PtMinTrackSize.X = (440 * st.dpi) / 96
 			lpmmi.PtMinTrackSize.Y = (500 * st.dpi) / 96
 			return 0

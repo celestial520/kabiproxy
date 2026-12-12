@@ -38,8 +38,11 @@ jobs:
         shell: pwsh
         run: |
           go mod download
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -v -race ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Embed Windows exe icon
         shell: pwsh
