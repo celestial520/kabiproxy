@@ -866,3 +866,41 @@ func TestUpdaterVersionAndSwap(t *testing.T) {
 		t.Fatalf("expected backup file %q to be cleaned up", bakPath)
 	}
 }
+
+func TestWebViewUIChildArgsAndDataDir(t *testing.T) {
+	tmp := t.TempDir()
+	origLocalAppData := os.Getenv("LOCALAPPDATA")
+	_ = os.Setenv("LOCALAPPDATA", tmp)
+	defer func() {
+		_ = os.Setenv("LOCALAPPDATA", origLocalAppData)
+	}()
+
+	dataPath := webview2DataDir()
+	wantDir := filepath.Join(tmp, "KabiProxy", "webview2")
+	if filepath.Clean(dataPath) != filepath.Clean(wantDir) {
+		t.Fatalf("expected webview2DataDir %q, got %q", wantDir, dataPath)
+	}
+	if strings.EqualFold(filepath.Dir(dataPath), appDir()) {
+		t.Fatalf("webview2DataDir must not sit next to executable (%q)", appDir())
+	}
+
+	args := buildUIChildArgs("http://127.0.0.1:54321/_kabi/#settings", true)
+	u, dark, ok := parseUIChildArgs(args)
+	if !ok || !dark || u != "http://127.0.0.1:54321/_kabi/#settings" {
+		t.Fatalf("unexpected parseUIChildArgs result: url=%q dark=%v ok=%v", u, dark, ok)
+	}
+
+	argsLight := buildUIChildArgs("http://localhost:8080/_kabi/", false)
+	u2, dark2, ok2 := parseUIChildArgs(argsLight)
+	if !ok2 || dark2 || u2 != "http://localhost:8080/_kabi/" {
+		t.Fatalf("unexpected light args parse result: url=%q dark=%v ok=%v", u2, dark2, ok2)
+	}
+
+	// 非本机回环地址或缺少 --ui-child 时应拒绝启动
+	if _, _, badOK := parseUIChildArgs([]string{"--ui-child", "--ui-url=https://example.com"}); badOK {
+		t.Fatalf("expected non-loopback UI URL to be rejected")
+	}
+	if _, _, badOK2 := parseUIChildArgs([]string{"--ui-url=http://127.0.0.1:8080/_kabi/"}); badOK2 {
+		t.Fatalf("expected missing --ui-child flag to be rejected")
+	}
+}

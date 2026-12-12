@@ -37,6 +37,7 @@ jobs:
       - name: Vet & Unit tests
         shell: pwsh
         run: |
+          go mod download
           go vet ./...
           go test -v -race ./...
 

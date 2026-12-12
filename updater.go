@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-var appVersion = "v5.3"
+var appVersion = "v5.4"
 
 const (
 	defaultReleaseAPI = "https://api.github.com/repos/celestial520/kabiproxy/releases/latest"

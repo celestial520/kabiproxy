@@ -33,6 +33,9 @@ func runMain(args []string) int {
 		}
 		return 1
 	}
+	if hasArg(uiChildFlag) {
+		return runUIChildWindow(args)
+	}
 
 	cleanupOldUpdateFiles(appDir(), dataDir())
 

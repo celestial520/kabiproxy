@@ -71,7 +71,7 @@ verify_upstream_tls = 0
 （再下一份只保留一份），所以磁盘占用上限约 4 MB；代理启动时与运行期间每 30 分钟
 各检查一次，长期不重启也不会一直变大。健康探测（状态面板）不写日志。
 
-> **真正单文件零桌面残留**：`KabiProxy.ini`、`KabiProxy.log`、窗口大小/位置记忆与 Edge App 缓存统一存放在 `%LocalAppData%\KabiProxy\`，放桌面上也只会保留一个 `KabiProxy.exe`，不会铺开额外文件；旧版留在桌面/`exe` 同目录或 `%TEMP%\KabiProxy\` 的配置和日志会在首次启动时自动迁移并清理。
+> **真正单文件零桌面残留**：`KabiProxy.ini`、`KabiProxy.log`、窗口大小/位置记忆与 WebView2 运行数据统一存放在 `%LocalAppData%\KabiProxy\`，放桌面上也只会保留一个 `KabiProxy.exe`，不会铺开额外文件；旧版留在桌面/`exe` 同目录或 `%TEMP%\KabiProxy\` 的配置和日志会在首次启动时自动迁移并清理。
 
 ## 换一台电脑要改什么
 
@@ -193,17 +193,18 @@ cache.fileinfo_ttl     = 7200  # 元数据缓存，默认即可
 
 ## 源码与自行构建
 
-基于 **Go 1.22** 编写（纯标准库，零第三方依赖，编译为单进程静态 `.exe`，无临时目录解压残留）：
+基于 **Go 1.22** 编写（编译为单文件静态 `.exe`，无临时目录解压残留）：
 
 | 文件 | 说明 |
 |---|---|
-| `main.go` | CLI 参数分发与入口（支持 `--proxy` / `--status` / `--settings` / `--install-autostart` / `--remove-autostart`） |
+| `main.go` | CLI 参数分发与入口（支持 `--ui-child` / `--proxy` / `--status` / `--settings` / `--install-autostart` / `--remove-autostart`） |
 | `config.go` | `KabiProxy.ini` 读写、旧版 `VyoProxy.ini` 迁移与热重载 |
 | `cache.go` | 不可变海报 LRU（32 MB）、302 直链缓存（30s）、MKV 文件头/尾短时 Range 缓存（24 MB / 单段 ≤ 2 MB / 90s） |
 | `proxy.go` | `net/http` 上游连接池（HTTP/2 + Keep-Alive + 压缩透传）、115 串行抢占与 `context` 立即取消 |
-| `server.go` / `ui.html` | 单进程代理生命周期管理、Snorlax Fluent 主题控制面板（版本显示/手动更新、深浅色主题、整体缩放、实时日志筛选）与状态/控制/偏好/更新 API |
+| `server.go` / `ui.html` | 代理生命周期管理、Snorlax Fluent 主题控制面板（版本显示/手动更新、深浅色主题、整体缩放、实时日志筛选）与状态/控制/偏好/更新 API |
+| `webview_windows.go` / `webview_args.go` | 进程隔离的独立原生 Win32 + WebView2 控制面板窗口（Per-Monitor DPIv2 4K 清晰、DWM 标题栏同步、首帧恢复尺寸位置无闪烁、系统无运行时自动降级） |
 | `updater.go` / `updater_windows.go` | 手动 GitHub Release 检查更新、系统代理自动回退、PE 校验与单文件原子自更新重启 |
-| `tray_windows.go` / `autostart_windows.go` | 原生 Win32 托盘图标（含版本提示）、Win11 DWM 标题栏主题色同步、独立 Edge App 窗口记忆与单窗聚焦、注册表开机自启 |
+| `tray_windows.go` / `autostart_windows.go` | 原生 Win32 托盘图标（含版本提示）、Win11 DWM 标题栏主题色同步、单窗聚焦与注册表开机自启 |
 | `proxy_test.go` | 单元测试与端到端并发/缓存测试（`go test -v -race ./...`） |
 
 自行构建：
@@ -240,6 +241,7 @@ go build -trimpath -ldflags="-s -w -H windowsgui" -o dist\KabiProxy.exe .
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-12 | **v5.4 独立原生 WebView2 控制面板（彻底脱离 Edge 浏览器外壳 + 进程隔离）**：① 控制面板不再调用 `msedge.exe --app`，改为由 `KabiProxy.exe --ui-child` 拉起独立进程隔离的原生 Win32 + WebView2 窗口，彻底告别 Edge「已过期 / 还原选项卡」横幅与浏览器外壳干扰，且界面崩溃或关闭绝不影响后台 115 代理取流；② 在窗口显示前即完成卡比兽图标、DWM 标题栏深浅色、`PutDefaultBackgroundColor`、Per-Monitor DPIv2（4K 清晰显示）及记忆尺寸位置（`ui_window.json`）初始化，真正零闪烁；③ WebView2 数据目录固定在 `%LocalAppData%\KabiProxy\webview2\`，桌面保持零残留单文件；若极简系统缺少 WebView2 Runtime 会自动无缝降级 |
 | 2026-12-12 | **v5.3 全面脱敏并转为公开仓库**：移除代码中默认上游域名与端口（改用占位值 `example-302.com:8443`，原用户配置仍保留在本机 `KabiProxy.ini`），清理所有文档与示例端口；公开仓库后无需配置 Token 即可直接点击「检查更新」一键下载更新 |
 | 2026-12-12 | **v5.2 兼容私人仓库手动检查更新与下载**：① 在「参数设置」新增可选的「GitHub 更新令牌」加密输入框（仅存于本机 `KabiProxy.ini` 的 `github_token`，面板和日志不回显明文）；② 私人仓库无令牌遇 `404` 时给出清晰引导，填入只读 Token 后自动走 GitHub Asset API（`Accept: application/octet-stream`）下载私有 Release 安装包并在跨域 `302` 跳转时剥离 `Authorization` 头完成无缝自更新 |
 | 2026-12-12 | **v5.1 新增版本显示与手动检查更新 / 一键原地更新**：① 在控制面板顶部徽章、状态概览卡片及托盘悬停/菜单中直接展示当前版本号；② 在「状态概览」新增「软件版本与手动更新」卡片，仅在手动点击「检查更新」时联网查询 GitHub 最新 Release（支持自动兼容 Windows 系统代理），发现新版本时可点击「立即更新并重启」自动下载校验、原地替换原 `KabiProxy.exe` 并无缝重开控制面板，绝不启动时后台静默更新 |

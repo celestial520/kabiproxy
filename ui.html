@@ -720,7 +720,7 @@
       <div>
         <div class="title-row">
           <span class="title">KabiProxy</span>
-          <span id="verTag" class="pill-tag">v5.3 · 卡比兽守护版</span>
+          <span id="verTag" class="pill-tag">v5.4 · 卡比兽守护版</span>
         </div>
         <div class="sub">115 直链单连接串行代理 · MKV 头尾 Range 缓存防 403</div>
       </div>
@@ -852,7 +852,7 @@
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           软件版本与手动更新
         </span>
-        <span id="curVerPill" class="pill-tag mono">v5.3</span>
+        <span id="curVerPill" class="pill-tag mono">v5.4</span>
       </div>
       <div class="update-row">
         <div id="updateStatus" class="update-meta">仅在您点击「检查更新」时联网检查，不会后台静默自动更新</div>
@@ -961,7 +961,7 @@
     </div>
   </div>
 
-  <div class="footer">纯 Go 单进程原生守护 · 关闭控制面板不影响卡比兽后台托盘与代理</div>
+  <div class="footer">纯 Go 原生守护 · 独立 WebView2 窗口（进程隔离）· 关闭面板不影响后台代理</div>
 </div>
 
 <script>
@@ -1003,6 +1003,9 @@ function applyTheme(pref, notifyNative, persist) {
     b.classList.toggle('active', b.dataset.themePref === p);
   });
   if (notifyNative) {
+    if (window.external && window.external.invoke) {
+      try { window.external.invoke(JSON.stringify({type: 'theme', dark})); } catch (e) {}
+    }
     fetch('/_kabi/api/theme', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},

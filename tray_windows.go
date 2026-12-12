@@ -412,15 +412,19 @@ func applyEdgeWindowIcon(iconSmall, iconBig syscall.Handle) uintptr {
 }
 
 func openWebUI(ctrl *AppController, baseURL, hash string, iconSmall, iconBig syscall.Handle) {
-	titlePtr, _ := syscall.UTF16PtrFromString("KabiProxy 控制面板")
+	titlePtr, _ := syscall.UTF16PtrFromString(uiWindowTitle)
 	if hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr))); hwnd != 0 {
 		if hash != "" && ctrl != nil {
 			ctrl.RequestTab(hash)
 		}
-		_, _, _ = procShowWindow.Call(hwnd, 9) // SW_RESTORE
+		iconic, _, _ := procIsIconic.Call(hwnd)
+		if iconic != 0 {
+			_, _, _ = procShowWindow.Call(hwnd, 9) // SW_RESTORE
+		} else {
+			_, _, _ = procShowWindow.Call(hwnd, 5) // SW_SHOW
+		}
 		_, _, _ = procSetForegroundWindow.Call(hwnd)
 		applyEdgeWindowIcon(iconSmall, iconBig)
-		startUIWindowWatcher()
 		return
 	}
 
@@ -429,6 +433,38 @@ func openWebUI(ctrl *AppController, baseURL, hash string, iconSmall, iconBig sys
 		target += "#" + hash
 	}
 
+	// 优先以独立原生 WebView2 子进程打开控制面板（与后台代理完全隔离，不启动 msedge.exe）
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		childCmd := exec.Command(exePath, buildUIChildArgs(target, uiThemeDark.Load())...)
+		if childCmd.Start() == nil {
+			done := make(chan error, 1)
+			go func() {
+				done <- childCmd.Wait()
+			}()
+			ticker := time.NewTicker(25 * time.Millisecond)
+			defer ticker.Stop()
+			deadline := time.NewTimer(2500 * time.Millisecond)
+			defer deadline.Stop()
+			for {
+				select {
+				case waitErr := <-done:
+					// 若 WebView2 初始化失败（例如精简版系统未安装 WebView2 Runtime），则降级到 Edge / 默认浏览器
+					if waitErr != nil {
+						goto fallbackEdge
+					}
+					return
+				case <-ticker.C:
+					if hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr))); hwnd != 0 {
+						return
+					}
+				case <-deadline.C:
+					return
+				}
+			}
+		}
+	}
+
+fallbackEdge:
 	savedRect, hasSaved := loadUIWindowRect()
 	winSizeArg := "--window-size=700,760"
 	edgeArgs := []string{
@@ -445,7 +481,7 @@ func openWebUI(ctrl *AppController, baseURL, hash string, iconSmall, iconBig sys
 	}
 	edgeArgs = append(edgeArgs, winSizeArg)
 
-	// 优先用系统自带 Edge --app 模式，使用独立 user-data-dir 确保首帧即按记忆尺寸与位置打开，避免闪烁
+	// 兜底用系统 Edge --app 模式（仅当 WebView2 Runtime 不可用时启用）
 	edgeCandidates := []string{
 		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
 		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe"),
@@ -464,7 +500,6 @@ func openWebUI(ctrl *AppController, baseURL, hash string, iconSmall, iconBig sys
 						if hasSaved {
 							restoreHwndRect(hwnd, savedRect)
 						}
-						// Edge 首次加载 favicon 后可能会二次刷新窗口图标，补设一次
 						time.Sleep(350 * time.Millisecond)
 						applyEdgeWindowIcon(iconSmall, iconBig)
 						startUIWindowWatcher()
@@ -476,7 +511,7 @@ func openWebUI(ctrl *AppController, baseURL, hash string, iconSmall, iconBig sys
 		}
 	}
 
-	// 兜底使用系统默认浏览器打开
+	// 最终兜底使用系统默认浏览器打开
 	verb, _ := syscall.UTF16PtrFromString("open")
 	urlPtr, _ := syscall.UTF16PtrFromString(target)
 	_, _, _ = procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(urlPtr)), 0, 0, 1)
@@ -628,7 +663,13 @@ func runTrayApp(ctrl *AppController, initialTab string, afterUpdate bool) int {
 		}
 	})
 
-	uiThemeDark.Store(isWindowsDarkTheme())
+	initDark := isWindowsDarkTheme()
+	if snap := ctrl.cfg.Snapshot(); snap.UITheme == "dark" {
+		initDark = true
+	} else if snap.UITheme == "light" {
+		initDark = false
+	}
+	uiThemeDark.Store(initDark)
 	ctrl.SetOnThemeChange(func(dark bool) {
 		uiThemeDark.Store(dark)
 		titlePtr, _ := syscall.UTF16PtrFromString("KabiProxy 控制面板")
