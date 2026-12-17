@@ -1,0 +1,159 @@
+name: Apply Patch Zip
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*-update.zip'
+      - 'patches/*.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply-patch:
+    runs-on: ubuntu-latest
+    outputs:
+      applied: ${{ steps.extract.outputs.applied }}
+      commit_sha: ${{ steps.commit.outputs.commit_sha }}
+      release_tag: ${{ steps.commit.outputs.release_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Extract patch zip and clean up
+        id: extract
+        shell: bash
+        run: |
+          python3 - << 'PYEOF'
+          import os, re, zipfile
+          from pathlib import Path
+
+          repo_root = Path('.').resolve()
+          candidates = sorted(
+              list(repo_root.glob('*-update.zip')) + list((repo_root / 'patches').glob('*.zip'))
+          )
+          if not candidates:
+              with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+                  out.write('applied=false\n')
+              raise SystemExit(0)
+
+          applied_names = []
+          detected_tag = ''
+          for zip_path in candidates:
+              m = re.search(r'(v\d+\.\d+(?:\.\d+)?)', zip_path.name)
+              if m:
+                  detected_tag = m.group(1)
+              with zipfile.ZipFile(zip_path, 'r') as zf:
+                  members = [info for info in zf.infolist() if not info.is_dir() and not info.filename.startswith('__MACOSX/')]
+                  parts_list = [Path(info.filename).parts for info in members]
+                  strip_prefix = None
+                  if parts_list and all(len(p) > 1 and p[0] == parts_list[0][0] for p in parts_list):
+                      if parts_list[0][0] not in {'cmd', 'internal', 'pkg', 'dist', '.github'}:
+                          strip_prefix = parts_list[0][0]
+                  for info in members:
+                      rel = Path(info.filename)
+                      if strip_prefix and rel.parts[0] == strip_prefix:
+                          rel = Path(*rel.parts[1:])
+                      if rel.is_absolute() or '..' in rel.parts:
+                          raise ValueError(f'Unsafe path: {info.filename}')
+                      if rel.parts and rel.parts[0] == '.github':
+                          continue
+                      target = (repo_root / rel).resolve()
+                      if not str(target).startswith(str(repo_root) + os.sep):
+                          raise ValueError(f'Escaped root: {info.filename}')
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      with zf.open(info, 'r') as src, open(target, 'wb') as dst:
+                          dst.write(src.read())
+              zip_path.unlink()
+              applied_names.append(zip_path.name)
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write('applied=true\n')
+              out.write(f"names={', '.join(applied_names)}\n")
+              out.write(f"detected_tag={detected_tag}\n")
+          PYEOF
+
+      - name: Commit extracted files
+        id: commit
+        if: steps.extract.outputs.applied == 'true'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: apply patch (${{ steps.extract.outputs.names }})"
+            git push origin HEAD:main
+          fi
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          TAG="${{ steps.extract.outputs.detected_tag }}"
+          if [ -n "$TAG" ] && [ -z "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-windows:
+    needs: apply-patch
+    if: needs.apply-patch.outputs.applied == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout patched commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.apply-patch.outputs.commit_sha }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Vet & Unit tests
+        shell: pwsh
+        run: |
+          go mod download
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -v -race ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Embed Windows exe icon
+        shell: pwsh
+        run: go run github.com/akavel/rsrc@v0.10.2 -ico app.ico -o rsrc_windows_amd64.syso
+
+      - name: Build KabiProxy.exe
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $ver = "${{ needs.apply-patch.outputs.release_tag }}"
+          $ldflags = "-s -w -H windowsgui"
+          if ($ver -ne "") { $ldflags = "$ldflags -X main.appVersion=$ver" }
+          go build -trimpath -ldflags="$ldflags" -o dist/KabiProxy.exe .
+          Remove-Item -Force -ErrorAction SilentlyContinue rsrc_windows_amd64.syso
+          if (-not (Test-Path "dist/KabiProxy.exe")) { throw "dist/KabiProxy.exe not found" }
+
+      - name: Commit dist/KabiProxy.exe to main
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/KabiProxy.exe
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(dist): build KabiProxy.exe via GitHub Actions [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Publish GitHub Release
+        if: needs.apply-patch.outputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.apply-patch.outputs.release_tag }}
+        run: |
+          gh release create "$TAG" dist/KabiProxy.exe --title "KabiProxy $TAG" --generate-notes
