@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '可选：同时发布为 GitHub Release 的标签名（例如 v4.0）'
+        description: '可选：同时发布为 GitHub Release 的标签名（例如 v5.6）'
         required: false
         default: ''
 
@@ -76,18 +76,6 @@ jobs:
         with:
           name: KabiProxy-win64
           path: dist/KabiProxy.exe
-
-      - name: Commit dist/KabiProxy.exe to main
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f dist/KabiProxy.exe
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(dist): build KabiProxy.exe via GitHub Actions [skip ci]"
-            git push origin HEAD:main
-          fi
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
